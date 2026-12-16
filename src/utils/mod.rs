@@ -14,6 +14,7 @@ pub mod ignore_hint;
 pub mod language;
 pub mod linthisignore;
 pub mod output;
+pub(crate) mod storage;
 pub mod types;
 pub mod unicode;
 pub mod walker;
@@ -295,8 +296,13 @@ pub fn home_dir() -> Option<std::path::PathBuf> {
 /// The slug is the project root path with `/` replaced by `-`.
 /// Uses `get_effective_project_root()` so callers running inside a pre-push
 /// worktree still hit the user's real project slug.
-/// Creates the directory if it doesn't exist.
+/// Creates the directory if it doesn't exist; falls back to the current
+/// project's `.linthis/` when user-level storage cannot be written.
 pub fn get_global_project_dir() -> std::path::PathBuf {
+    get_project_data_dir("")
+}
+
+fn get_project_data_dir(relative: &str) -> std::path::PathBuf {
     let project_root = get_effective_project_root();
     let slug = project_root.to_string_lossy().replace(['/', '\\'], "-");
     let slug = slug.trim_start_matches('-');
@@ -304,34 +310,40 @@ pub fn get_global_project_dir() -> std::path::PathBuf {
         .or_else(|_| std::env::var("USERPROFILE"))
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|_| std::path::PathBuf::from("."));
-    let dir = home.join(".linthis").join("projects").join(slug);
-    let _ = std::fs::create_dir_all(&dir);
-    dir
+    let dir = home
+        .join(".linthis")
+        .join("projects")
+        .join(slug)
+        .join(relative);
+    let fallback = get_project_root().join(".linthis").join(relative);
+    // These path accessors predate fallible storage selection. On other errors,
+    // retain the original path so the actual read/write reports its I/O error.
+    storage::writable_directory(&dir, &fallback).unwrap_or(dir)
 }
 
 /// Get the result directory: `~/.linthis/projects/<slug>/check/result/`.
 pub fn get_result_dir() -> std::path::PathBuf {
-    get_global_project_dir().join("check").join("result")
+    get_project_data_dir("check/result")
 }
 
 /// Get the review result directory: `~/.linthis/projects/<slug>/review/result/`.
 pub fn get_review_dir() -> std::path::PathBuf {
-    get_global_project_dir().join("review").join("result")
+    get_project_data_dir("review/result")
 }
 
 /// Get the backup directory: `~/.linthis/projects/<slug>/backup/`.
 pub fn get_backup_dir() -> std::path::PathBuf {
-    get_global_project_dir().join("backup")
+    get_project_data_dir("backup")
 }
 
 /// Get the cache directory: `~/.linthis/projects/<slug>/cache/`.
 pub fn get_cache_dir() -> std::path::PathBuf {
-    get_global_project_dir().join("cache")
+    get_project_data_dir("cache")
 }
 
 /// Get the diff patch directory: `~/.linthis/projects/<slug>/diff/`.
 pub fn get_diff_dir() -> std::path::PathBuf {
-    get_global_project_dir().join("diff")
+    get_project_data_dir("diff")
 }
 
 /// Migrate legacy project-local data directories to global path.
@@ -339,6 +351,11 @@ pub fn get_diff_dir() -> std::path::PathBuf {
 pub fn migrate_legacy_data_dirs() {
     let project_root = get_project_root();
     let global_dir = get_global_project_dir();
+    // A local fallback is active storage, not legacy data to migrate into
+    // itself (review -> review/result would move a directory into its child).
+    if global_dir == project_root.join(".linthis") {
+        return;
+    }
 
     let migrations: &[(&str, &str)] = &[
         ("result", "check/result"),

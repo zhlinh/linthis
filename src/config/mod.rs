@@ -1562,7 +1562,7 @@ impl Config {
             PluginCache::new().ok()?
         };
         let url = source.url.as_ref()?;
-        let cache_path = cache.url_to_cache_path(url);
+        let cache_path = cache.cached_path_for_url(url);
         let linthis_toml = cache_path.join("linthis.toml");
         if linthis_toml.exists() {
             Self::load(&linthis_toml).ok()
@@ -1665,7 +1665,7 @@ impl Config {
             .chain(project_plugin_sources.iter())
         {
             if let (Some(cache), Some(url)) = (cache_opt.as_ref(), source.url.as_ref()) {
-                let p = cache.url_to_cache_path(url).join("linthis.toml");
+                let p = cache.cached_path_for_url(url).join("linthis.toml");
                 if p.exists() {
                     push_unique(&mut paths, p);
                 }

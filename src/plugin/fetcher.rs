@@ -95,7 +95,8 @@ impl PluginFetcher {
         // Check Git availability first (only needed for remote URLs)
         Self::check_git_available()?;
 
-        let cache_path = cache.url_to_cache_path(url);
+        let cache_path = cache.fetch_path_for_url(url, force_update);
+        let was_cached = cache_path.exists();
 
         // Check if already cached
         if cache_path.exists() {
@@ -129,9 +130,17 @@ impl PluginFetcher {
             cache_path,
         };
 
-        cache.save_cache_metadata(&plugin)?;
+        // A normal cache hit only reads the plugin. Refreshing metadata here
+        // used to make loading a readable global plugin require write access.
+        if Self::should_save_metadata(was_cached, force_update) {
+            cache.save_cache_metadata(&plugin)?;
+        }
 
         Ok(plugin)
+    }
+
+    fn should_save_metadata(was_cached: bool, force_update: bool) -> bool {
+        !was_cached || force_update
     }
 
     /// Fetch a plugin from a local path (no cloning needed)
@@ -517,7 +526,10 @@ mod tests {
 
     #[test]
     fn extract_commit_hash_none_when_no_hash() {
-        assert_eq!(super::extract_commit_hash("[INFO] auth ok\nfatal: nope"), None);
+        assert_eq!(
+            super::extract_commit_hash("[INFO] auth ok\nfatal: nope"),
+            None
+        );
         assert_eq!(super::extract_commit_hash(""), None);
     }
 }

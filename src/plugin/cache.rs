@@ -56,18 +56,29 @@ pub struct CachedPlugin {
 pub struct PluginCache {
     /// Root cache directory
     cache_dir: PathBuf,
+    /// Existing global plugins remain readable when writes fall back locally.
+    readonly_cache_dir: Option<PathBuf>,
 }
 
 impl PluginCache {
     /// Create a new plugin cache using platform-specific directories
     pub fn new() -> Result<Self> {
-        let cache_dir = Self::get_cache_dir()?;
-        Ok(Self { cache_dir })
+        let preferred = Self::get_cache_dir()?;
+        let fallback = crate::utils::get_project_root().join(".linthis/plugins");
+        let cache_dir = crate::utils::storage::writable_directory(&preferred, &fallback)?;
+        let readonly_cache_dir = (cache_dir != preferred).then_some(preferred);
+        Ok(Self {
+            cache_dir,
+            readonly_cache_dir,
+        })
     }
 
     /// Create a plugin cache with a custom directory (for testing)
     pub fn with_dir(cache_dir: PathBuf) -> Self {
-        Self { cache_dir }
+        Self {
+            cache_dir,
+            readonly_cache_dir: None,
+        }
     }
 
     /// Get the platform-specific cache directory
@@ -107,10 +118,37 @@ impl PluginCache {
         self.cache_dir.join(clean_url)
     }
 
+    /// Locate a cached plugin without making its read-only global directory a
+    /// write destination. Explicit sync/remove operations still use the local root.
+    pub fn cached_path_for_url(&self, url: &str) -> PathBuf {
+        let writable = self.url_to_cache_path(url);
+        if writable.join(super::manifest::MANIFEST_FILENAME).is_file() {
+            return writable;
+        }
+        if let Some(readonly) = &self.readonly_cache_dir {
+            if let Ok(relative) = writable.strip_prefix(&self.cache_dir) {
+                let existing = readonly.join(relative);
+                if existing.join(super::manifest::MANIFEST_FILENAME).is_file() {
+                    return existing;
+                }
+            }
+        }
+        writable
+    }
+
+    /// Path to use for a fetch. Forced updates always target the writable root.
+    pub fn fetch_path_for_url(&self, url: &str, force_update: bool) -> PathBuf {
+        if force_update {
+            self.url_to_cache_path(url)
+        } else {
+            self.cached_path_for_url(url)
+        }
+    }
+
     /// Check if a plugin is cached
     pub fn is_cached(&self, source: &PluginSource) -> bool {
         if let Some(ref url) = source.url {
-            let cache_path = self.url_to_cache_path(url);
+            let cache_path = self.cached_path_for_url(url);
             cache_path.exists() && cache_path.join(super::manifest::MANIFEST_FILENAME).exists()
         } else {
             false
@@ -119,7 +157,7 @@ impl PluginCache {
 
     /// Get the cache path for a plugin source
     pub fn get_cache_path(&self, source: &PluginSource) -> Option<PathBuf> {
-        source.url.as_ref().map(|url| self.url_to_cache_path(url))
+        source.url.as_ref().map(|url| self.cached_path_for_url(url))
     }
 
     /// Load a cached plugin's manifest
@@ -220,7 +258,7 @@ impl PluginCache {
 
     /// Remove a cached plugin
     pub fn remove(&self, source: &PluginSource) -> Result<()> {
-        if let Some(cache_path) = self.get_cache_path(source) {
+        if let Some(cache_path) = source.url.as_ref().map(|url| self.url_to_cache_path(url)) {
             if cache_path.exists() {
                 fs::remove_dir_all(&cache_path)?;
             }
@@ -337,6 +375,59 @@ mod tests {
         };
 
         assert!(!cache.is_cached(&source));
+    }
+
+    #[test]
+    fn storage_reuses_global_plugin_without_metadata_writes_or_global_removal() {
+        let root = TempDir::new().unwrap();
+        let cache = PluginCache {
+            cache_dir: root.path().join("project/.linthis/plugins"),
+            readonly_cache_dir: Some(root.path().join("global")),
+        };
+        let source = PluginSource {
+            name: "sample".into(),
+            url: Some("https://example.com/team/sample.git".into()),
+            git_ref: None,
+            enabled: true,
+        };
+        let global = root.path().join("global/example.com/team/sample");
+        fs::create_dir_all(&global).unwrap();
+        fs::write(
+            global.join(super::super::manifest::MANIFEST_FILENAME),
+            "[plugin]\nname = 'sample'\nversion = '1.0.0'\n",
+        )
+        .unwrap();
+        // Any attempt to rewrite metadata fails on every platform, without
+        // relying on chmod (which root can bypass in CI).
+        fs::create_dir(global.join(CACHE_METADATA_FILE)).unwrap();
+        assert!(cache.is_cached(&source));
+        assert_eq!(cache.load_cached_plugin(&source).unwrap().0, global);
+        let fetched = super::super::fetcher::PluginFetcher::new()
+            .fetch(&source, &cache, false)
+            .unwrap();
+        assert_eq!(fetched.cache_path, global);
+        cache.remove(&source).unwrap();
+        assert!(global.exists());
+        assert!(!cache
+            .url_to_cache_path(source.url.as_ref().unwrap())
+            .exists());
+    }
+
+    #[test]
+    fn storage_prefers_project_plugin_over_global_plugin() {
+        let root = TempDir::new().unwrap();
+        let cache = PluginCache {
+            cache_dir: root.path().join("local"),
+            readonly_cache_dir: Some(root.path().join("global")),
+        };
+        let url = "https://example.com/team/sample.git";
+        let local = cache.url_to_cache_path(url);
+        let global = root.path().join("global/example.com/team/sample");
+        for dir in [&local, &global] {
+            fs::create_dir_all(dir).unwrap();
+            fs::write(dir.join(super::super::manifest::MANIFEST_FILENAME), "").unwrap();
+        }
+        assert_eq!(cache.cached_path_for_url(url), local);
     }
 
     #[test]

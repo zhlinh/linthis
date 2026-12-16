@@ -58,7 +58,7 @@ fn plugin_cache_dir(alias: &str) -> Result<PathBuf, String> {
     })?;
 
     let cache = PluginCache::new().map_err(|e| e.to_string())?;
-    let cache_path = cache.url_to_cache_path(&url);
+    let cache_path = cache.cached_path_for_url(&url);
 
     if !cache_path.exists() {
         return Err(format!(

@@ -965,7 +965,7 @@ fn resolve_and_install_agent_plugin_override(
             for mgr in &managers {
                 if let Ok(plugins) = mgr.list_plugins() {
                     for (_name, url, _ref) in &plugins {
-                        let cache_path = cache.url_to_cache_path(url);
+                        let cache_path = cache.cached_path_for_url(url);
                         let provider_dir = cache_path
                             .join("hooks/agent/plugins")
                             .join(&provider_name)

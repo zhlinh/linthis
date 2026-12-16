@@ -333,6 +333,30 @@ fail_on_high = true
 
 Global configuration file is located at `~/.linthis/config.toml`, with the same format as project config.
 
+### Runtime Storage in Restricted Environments
+
+Runtime data normally lives in `~/.linthis/projects/<project-slug>/`. If actual
+file creation there is denied by permissions, a sandbox, or a read-only file
+system, linthis automatically uses the current project's `.linthis/` instead:
+
+| Data | Project fallback |
+|------|------------------|
+| Check results | `.linthis/check/result/` |
+| Review results | `.linthis/review/result/` |
+| Format/fix backups | `.linthis/backup/` |
+| Check caches | `.linthis/cache/` |
+| Diff patches | `.linthis/diff/` |
+| Downloaded plugin cache | `.linthis/plugins/` |
+
+The plugin cache also falls back when its platform-specific user cache is not
+writable. Existing global plugins remain readable without rewriting their cache
+metadata; new downloads and explicit updates use the project cache. Project
+plugins take precedence over global cached copies. Permission fallback does not
+disable lint checks or plugins, and does not change the location of user config
+files. Other I/O failures, such as invalid paths, are not treated as permissions
+problems. The project directory must itself be writable. Keep `.linthis/` in
+`.gitignore` so runtime data is not committed.
+
 ### Configuration Priority
 
 Configuration merge priority (from high to low):
