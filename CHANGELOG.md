@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.28.8] - 2026-12-16
+
+### Fixed
+
+- ignore .linthis when falling back to project storage
+- fall back to project .linthis when runtime dirs are read-only
+
 ## [0.28.7] - 2026-09-29
 
 ### Added
