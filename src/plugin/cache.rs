@@ -64,8 +64,12 @@ impl PluginCache {
     /// Create a new plugin cache using platform-specific directories
     pub fn new() -> Result<Self> {
         let preferred = Self::get_cache_dir()?;
-        let fallback = crate::utils::get_project_root().join(".linthis/plugins");
+        let project_root = crate::utils::get_project_root();
+        let fallback = project_root.join(".linthis/plugins");
         let cache_dir = crate::utils::storage::writable_directory(&preferred, &fallback)?;
+        if cache_dir != preferred {
+            crate::utils::ensure_project_gitignore_has_linthis(&project_root);
+        }
         let readonly_cache_dir = (cache_dir != preferred).then_some(preferred);
         Ok(Self {
             cache_dir,

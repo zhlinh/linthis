@@ -315,10 +315,19 @@ fn get_project_data_dir(relative: &str) -> std::path::PathBuf {
         .join("projects")
         .join(slug)
         .join(relative);
-    let fallback = get_project_root().join(".linthis").join(relative);
+    let project_root = get_project_root();
+    let fallback = project_root.join(".linthis").join(relative);
     // These path accessors predate fallible storage selection. On other errors,
     // retain the original path so the actual read/write reports its I/O error.
-    storage::writable_directory(&dir, &fallback).unwrap_or(dir)
+    match storage::writable_directory(&dir, &fallback) {
+        Ok(selected) => {
+            if selected != dir {
+                ensure_project_gitignore_has_linthis(&project_root);
+            }
+            selected
+        }
+        Err(_) => dir,
+    }
 }
 
 /// Get the result directory: `~/.linthis/projects/<slug>/check/result/`.
@@ -587,14 +596,7 @@ pub fn ensure_gitignore_has_linthis(project_root: &Path) {
         gitignore_path.clone()
     };
 
-    let target_existing = std::fs::read_to_string(&target_path).unwrap_or_default();
-    let mut content = target_existing;
-    if !content.is_empty() && !content.ends_with('\n') {
-        content.push('\n');
-    }
-    content.push_str("\n# Linthis working directory\n.linthis/\n");
-
-    match std::fs::write(&target_path, &content) {
+    match append_linthis_gitignore(&target_path) {
         Ok(_) => {
             if target_path == gitignore_path {
                 eprintln!("[linthis] Added .linthis/ to .gitignore");
@@ -617,6 +619,36 @@ pub fn ensure_gitignore_has_linthis(project_root: &Path) {
 
     // Also exclude from IDE search indexes
     ensure_ide_exclude_linthis(project_root);
+}
+
+fn append_linthis_gitignore(path: &Path) -> std::io::Result<()> {
+    let mut content = std::fs::read_to_string(path).unwrap_or_default();
+    if !content.is_empty() && !content.ends_with('\n') {
+        content.push('\n');
+    }
+    content.push_str("\n# Linthis working directory\n.linthis/\n");
+    std::fs::write(path, content)
+}
+
+/// Ensure the project's `.gitignore` ignores `.linthis/` when project-local
+/// fallback storage is selected. Writes the project file directly because
+/// user-level config may also be read-only in restricted environments.
+pub(crate) fn ensure_project_gitignore_has_linthis(project_root: &Path) {
+    let gitignore_path = project_root.join(".gitignore");
+    if file_has_linthis_ignore(&gitignore_path) {
+        return;
+    }
+    match append_linthis_gitignore(&gitignore_path) {
+        Ok(()) => eprintln!("[linthis] Added .linthis/ to .gitignore"),
+        Err(e) => {
+            eprintln!(
+                "[linthis] Warning: failed to update {}: {}",
+                gitignore_path.display(),
+                e
+            );
+            eprintln!("[linthis] Please add '.linthis/' to your gitignore manually");
+        }
+    }
 }
 
 /// Exclude `.linthis/` from IDE search indexes.
@@ -867,6 +899,52 @@ mod worktree_meta_tests {
             "purpose = \"something\"\ncreated_at = \"2026-01-01\"\n",
         );
         assert!(read_worktree_meta(tmp.path()).is_none());
+    }
+}
+
+#[cfg(test)]
+mod fallback_gitignore_tests {
+    use super::*;
+
+    #[test]
+    fn adds_linthis_ignore_to_project_gitignore() {
+        let tmp = tempfile::tempdir().unwrap();
+        ensure_project_gitignore_has_linthis(tmp.path());
+        let content = fs::read_to_string(tmp.path().join(".gitignore")).unwrap();
+        assert!(content.contains("# Linthis working directory\n.linthis/\n"));
+    }
+
+    #[test]
+    fn appends_without_joining_existing_last_line() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(tmp.path().join(".gitignore"), "target/").unwrap();
+        ensure_project_gitignore_has_linthis(tmp.path());
+        let content = fs::read_to_string(tmp.path().join(".gitignore")).unwrap();
+        assert!(content.starts_with("target/\n\n# Linthis working directory\n"));
+    }
+
+    #[test]
+    fn does_not_duplicate_existing_linthis_ignore() {
+        let tmp = tempfile::tempdir().unwrap();
+        let original = "target/\n.linthis/\n";
+        fs::write(tmp.path().join(".gitignore"), original).unwrap();
+        ensure_project_gitignore_has_linthis(tmp.path());
+        assert_eq!(
+            fs::read_to_string(tmp.path().join(".gitignore")).unwrap(),
+            original
+        );
+    }
+
+    #[test]
+    fn accepts_existing_unslashed_linthis_ignore() {
+        let tmp = tempfile::tempdir().unwrap();
+        let original = ".linthis\n";
+        fs::write(tmp.path().join(".gitignore"), original).unwrap();
+        ensure_project_gitignore_has_linthis(tmp.path());
+        assert_eq!(
+            fs::read_to_string(tmp.path().join(".gitignore")).unwrap(),
+            original
+        );
     }
 }
 

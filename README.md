@@ -354,8 +354,9 @@ metadata; new downloads and explicit updates use the project cache. Project
 plugins take precedence over global cached copies. Permission fallback does not
 disable lint checks or plugins, and does not change the location of user config
 files. Other I/O failures, such as invalid paths, are not treated as permissions
-problems. The project directory must itself be writable. Keep `.linthis/` in
-`.gitignore` so runtime data is not committed.
+problems. The project directory must itself be writable. When fallback storage
+is used, linthis adds `.linthis/` to the project's `.gitignore` if it is not
+already ignored there, so runtime data is not committed.
 
 ### Configuration Priority
 
