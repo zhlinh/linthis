@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Bootstrap macOS runner. Hosted macos-14 runners already include brew, go,
+# Bootstrap macOS runner. Hosted macos-15 runners already include brew, go,
 # ruby, java. We add the Python/JVM tool managers and .NET SDK only.
 #
 # Bootstrap NEVER installs tools that are listed in TOOL_INSTALLS.

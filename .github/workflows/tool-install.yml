@@ -21,7 +21,7 @@ jobs:
             label: linux
             bootstrap: ./scripts/ci/bootstrap-linux.sh
             shell: bash
-          - os: macos-14
+          - os: macos-15
             label: macos
             bootstrap: ./scripts/ci/bootstrap-macos.sh
             shell: bash
