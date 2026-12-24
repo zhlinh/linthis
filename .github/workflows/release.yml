@@ -113,13 +113,17 @@ jobs:
         include:
           - runner: macos-15-intel
             target: x86_64
-          - runner: macos-15
+          # arm64 hosted runners are capacity-constrained; cross-compile on Intel.
+          - runner: macos-15-intel
             target: aarch64
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+      - name: Add cross-compilation Rust target
+        if: matrix.target == 'aarch64'
+        run: rustup target add aarch64-apple-darwin
       - name: Build wheels
         uses: PyO3/maturin-action@v1
         with:
