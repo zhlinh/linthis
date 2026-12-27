@@ -18,7 +18,7 @@ use colored::Colorize;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 
 use linthis::utils::types::LintIssue;
@@ -40,6 +40,35 @@ pub struct BackupManifest {
 /// Get the backup directory path
 pub fn get_backup_dir() -> PathBuf {
     linthis::utils::get_backup_dir()
+}
+
+/// Map a manifest entry (relative or absolute) to its file inside `base`
+/// (a backup or redo directory). Never returns an absolute path: root, prefix,
+/// and `..` components are dropped so joining can't escape `base` or alias the
+/// live file — aliasing would make `fs::copy` truncate the source to zero bytes.
+fn backup_storage_path(base: &Path, entry: &str) -> PathBuf {
+    let path = Path::new(entry);
+    let mut rel = PathBuf::new();
+    for component in path.components() {
+        if let Component::Normal(part) = component {
+            rel.push(part);
+        }
+    }
+    if path.is_absolute() {
+        base.join("_abs").join(rel)
+    } else {
+        base.join(rel)
+    }
+}
+
+/// Resolve the live file a manifest entry refers to.
+fn backup_target_path(project_root: &Path, entry: &str) -> PathBuf {
+    let path = Path::new(entry);
+    if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        project_root.join(path)
+    }
 }
 
 /// Create a backup of files that will be modified
@@ -67,13 +96,27 @@ pub fn create_backup(files: &[PathBuf], description: &str, quiet: bool) -> Optio
 
     // Copy each file to backup
     for file in files {
-        // Get relative path from project root
+        // Skip directories, and .linthis paths, before touching anything
+        if !file.is_file() {
+            continue;
+        }
+        // Manifest entry: project-relative when possible, otherwise as given.
         let rel_path = match file.strip_prefix(&project_root) {
             Ok(p) => p.to_path_buf(),
             Err(_) => file.clone(),
         };
+        if rel_path.components().any(|c| c.as_os_str() == ".linthis") {
+            continue;
+        }
 
-        let backup_file_path = backup_path.join(&rel_path);
+        let entry = rel_path.to_string_lossy().to_string();
+        let backup_file_path = backup_storage_path(&backup_path, &entry);
+
+        // Never copy a file onto itself: fs::copy truncates the destination
+        // before reading the source, which would empty the file.
+        if fs::canonicalize(file).ok() == fs::canonicalize(&backup_file_path).ok() {
+            continue;
+        }
 
         // Create parent directories
         if let Some(parent) = backup_file_path.parent() {
@@ -88,14 +131,6 @@ pub fn create_backup(files: &[PathBuf], description: &str, quiet: bool) -> Optio
             }
         }
 
-        // Skip directories and .linthis paths
-        if !file.is_file() {
-            continue;
-        }
-        if rel_path.components().any(|c| c.as_os_str() == ".linthis") {
-            continue;
-        }
-
         // Copy file
         if let Err(e) = fs::copy(file, &backup_file_path) {
             eprintln!(
@@ -106,7 +141,7 @@ pub fn create_backup(files: &[PathBuf], description: &str, quiet: bool) -> Optio
             );
             continue;
         }
-        backed_up_files.push(rel_path.to_string_lossy().to_string());
+        backed_up_files.push(entry);
     }
 
     if backed_up_files.is_empty() {
@@ -358,8 +393,8 @@ fn restore_backup_files(
     let mut failed_count = 0;
 
     for rel_path in &manifest.files {
-        let backup_file = backup_path.join(rel_path);
-        let target_file = project_root.join(rel_path);
+        let backup_file = backup_storage_path(backup_path, rel_path);
+        let target_file = backup_target_path(project_root, rel_path);
 
         if !backup_file.exists() {
             eprintln!("  {} Missing backup file: {}", "⚠".yellow(), rel_path);
@@ -635,12 +670,12 @@ fn save_redo_state(manifest: &BackupManifest, project_root: &std::path::Path) {
     let mut saved_files = Vec::new();
 
     for rel_path in &manifest.files {
-        let source = project_root.join(rel_path);
+        let source = backup_target_path(project_root, rel_path);
         if !source.is_file() {
             continue;
         }
 
-        let dest = redo_dir.join(rel_path);
+        let dest = backup_storage_path(&redo_dir, rel_path);
         if let Some(parent) = dest.parent() {
             let _ = fs::create_dir_all(parent);
         }
@@ -703,8 +738,8 @@ fn backup_has_diff(backup_path: &std::path::Path, project_root: &std::path::Path
     };
 
     for rel_path in &manifest.files {
-        let backup_file = backup_path.join(rel_path);
-        let current_file = project_root.join(rel_path);
+        let backup_file = backup_storage_path(backup_path, rel_path);
+        let current_file = backup_target_path(project_root, rel_path);
 
         let backup_content = fs::read_to_string(&backup_file).unwrap_or_default();
         let current_content = fs::read_to_string(&current_file).unwrap_or_default();
@@ -760,8 +795,8 @@ pub fn handle_backup_diff(id: &str) -> ExitCode {
     let mut has_diff = false;
 
     for rel_path in &manifest.files {
-        let backup_file = backup_path.join(rel_path);
-        let current_file = project_root.join(rel_path);
+        let backup_file = backup_storage_path(&backup_path, rel_path);
+        let current_file = backup_target_path(&project_root, rel_path);
 
         let backup_content = fs::read_to_string(&backup_file).unwrap_or_default();
         let current_content = fs::read_to_string(&current_file).unwrap_or_default();
@@ -875,4 +910,37 @@ pub fn collect_files_from_issues(issues: &[LintIssue]) -> Vec<PathBuf> {
         files.insert(issue.file_path.clone());
     }
     files.into_iter().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn absolute_entry_stays_inside_backup_dir() {
+        let base = Path::new("/backups/20260101-000000");
+        let entry = "/tmp/outside/file.rs";
+        let stored = backup_storage_path(base, entry);
+        assert!(stored.starts_with(base));
+        assert_eq!(stored, base.join("_abs/tmp/outside/file.rs"));
+        assert_ne!(stored, Path::new(entry));
+    }
+
+    #[test]
+    fn relative_entry_cannot_escape_backup_dir() {
+        let base = Path::new("/backups/20260101-000000");
+        let stored = backup_storage_path(base, "../../etc/passwd");
+        assert!(stored.starts_with(base));
+        assert_eq!(stored, base.join("etc/passwd"));
+    }
+
+    #[test]
+    fn target_path_resolves_relative_and_absolute() {
+        let root = Path::new("/repo");
+        assert_eq!(backup_target_path(root, "src/a.rs"), root.join("src/a.rs"));
+        assert_eq!(
+            backup_target_path(root, "/tmp/outside/file.rs"),
+            Path::new("/tmp/outside/file.rs")
+        );
+    }
 }
