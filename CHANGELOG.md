@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.28.10] - 2026-12-27
+
+### Fixed
+
+- guard manifest paths and self-copy truncation
+
 ## [0.28.9] - 2026-12-17
 
 ## [0.28.8] - 2026-12-16
